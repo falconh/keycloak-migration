@@ -1,0 +1,242 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-config
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+data:
+  # Database Configuration
+  KC_DB: "postgres"
+  KC_DB_URL_HOST: "REPLACE_WITH_RDS_ENDPOINT"  # This should be replaced with actual RDS endpoint
+  KC_DB_URL_PORT: "5432"
+  KC_DB_URL_DATABASE: "keycloak"
+  KC_DB_SCHEMA: "public"
+  
+  # Transaction Configuration for V26
+  KC_TRANSACTION_XA_ENABLED: "false"
+  
+  # HTTP Configuration
+  KC_HTTP_ENABLED: "true"
+  KC_HTTP_PORT: "8080"
+  KC_HTTPS_PORT: "8443"
+  
+  # Hostname Configuration for AWS ALB
+  KC_HOSTNAME_STRICT: "false"
+  KC_HOSTNAME_STRICT_HTTPS: "false"
+  KC_HOSTNAME_STRICT_BACKCHANNEL: "false"
+  KC_HOSTNAME_ADMIN_URL: "https://REPLACE_WITH_YOUR_DOMAIN"
+  KC_HOSTNAME_URL: "https://REPLACE_WITH_YOUR_DOMAIN"
+  
+  # Proxy Configuration (for ALB)
+  KC_PROXY: "edge"
+  KC_PROXY_ADDRESS_FORWARDING: "true"
+  KC_PROXY_HEADERS: "xforwarded"
+  
+  # Health and Metrics
+  KC_HEALTH_ENABLED: "true"
+  KC_METRICS_ENABLED: "true"
+  
+  # Logging Configuration for V26
+  KC_LOG_LEVEL: "INFO"
+  KC_LOG_CONSOLE_COLOR: "false"
+  KC_LOG_CONSOLE_FORMAT: "json"
+  KC_LOG_CONSOLE_OUTPUT: "default"
+  
+  # Cache Configuration for V26 Clustering
+  KC_CACHE: "ispn"
+  KC_CACHE_STACK: "kubernetes"
+  KC_CACHE_CONFIG_FILE: "cache-ispn-jdbc-ping.xml"
+  
+  # V26 Features - New features available in Keycloak 26
+  KC_FEATURES: "token-exchange,admin-fine-grained-authz,recovery-codes,update-email,scripts,preview"
+  KC_FEATURES_DISABLED: "impersonation"
+  
+  # Security Configuration for V26
+  KC_SPI_TRUSTSTORE_FILE_FILE: "/opt/keycloak/conf/truststore.p12"
+  KC_SPI_TRUSTSTORE_FILE_PASSWORD: "password"
+  KC_SPI_TRUSTSTORE_FILE_TYPE: "PKCS12"
+  
+  # V26 Performance Optimizations
+  KC_DB_POOL_INITIAL_SIZE: "5"
+  KC_DB_POOL_MIN_SIZE: "5"
+  KC_DB_POOL_MAX_SIZE: "20"
+  
+  # JVM Options optimized for V26 and Kubernetes
+  JAVA_OPTS_APPEND: >-
+    -Xms2g -Xmx4g
+    -XX:+UseG1GC
+    -XX:MaxGCPauseMillis=100
+    -XX:+UnlockExperimentalVMOptions
+    -XX:+UseCGroupMemoryLimitForHeap
+    -XX:MaxRAMFraction=1
+    -Djgroups.dns.query=keycloak-headless.keycloak.svc.cluster.local
+    -Dkeycloak.connectionsJpa.default.migration.strategy=update
+    -Djava.awt.headless=true
+    -Djboss.modules.system.pkgs=org.jboss.byteman
+    -Djava.net.preferIPv4Stack=true
+    -Dquarkus.http.io-threads=8
+    -Dquarkus.datasource.jdbc.max-size=20
+    -Dquarkus.datasource.jdbc.min-size=5
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-startup-scripts
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+data:
+  init.sh: |
+    #!/bin/bash
+    set -e
+    
+    echo "Starting Keycloak v26 initialization..."
+    
+    # Wait for database to be ready
+    echo "Waiting for database connection..."
+    while ! nc -z $KC_DB_URL_HOST $KC_DB_URL_PORT; do
+      echo "Waiting for database at $KC_DB_URL_HOST:$KC_DB_URL_PORT..."
+      sleep 2
+    done
+    echo "Database is ready!"
+    
+    # V26 Build optimizations
+    if [ ! -f "/opt/keycloak/lib/quarkus/keycloak-main.jar" ]; then
+      echo "Building optimized Keycloak v26..."
+      /opt/keycloak/bin/kc.sh build \
+        --cache=ispn \
+        --cache-stack=kubernetes \
+        --db=postgres \
+        --features=token-exchange,admin-fine-grained-authz,recovery-codes,update-email \
+        --http-relative-path=/
+    fi
+    
+    # Import realm data if available and not already imported
+    if [ -f "/opt/keycloak/data/import/keycloak-export.json" ] && [ ! -f "/opt/keycloak/data/import/.imported" ]; then
+      echo "Importing realm data for v26..."
+      /opt/keycloak/bin/kc.sh import \
+        --file=/opt/keycloak/data/import/keycloak-export.json \
+        --override=true || echo "Import failed or data already exists"
+      touch /opt/keycloak/data/import/.imported
+    fi
+    
+    # V26 Admin user creation with enhanced security
+    if [ ! -f "/opt/keycloak/data/.admin-created" ]; then
+      echo "Creating admin user for v26..."
+      /opt/keycloak/bin/kc.sh create-admin \
+        --username="$KEYCLOAK_ADMIN" \
+        --password="$KEYCLOAK_ADMIN_PASSWORD" || echo "Admin user already exists"
+      touch /opt/keycloak/data/.admin-created
+    fi
+    
+    echo "Keycloak v26 initialization completed!"
+  
+  readiness-probe.sh: |
+    #!/bin/bash
+    # V26 specific readiness probe
+    curl -f http://localhost:8080/health/ready || exit 1
+  
+  liveness-probe.sh: |
+    #!/bin/bash
+    # V26 specific liveness probe
+    curl -f http://localhost:8080/health/live || exit 1
+  
+  metrics-check.sh: |
+    #!/bin/bash
+    # V26 metrics validation
+    curl -f http://localhost:8080/metrics | grep -q "keycloak_" || exit 1
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-v26-themes
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+data:
+  # V26 Enhanced theme configurations
+  custom-theme.properties: |
+    # Custom theme configuration for Keycloak v26
+    parent=keycloak.v2
+    import=common/keycloak
+    
+    # V26 specific theme features
+    styles=lib/zocial/zocial.css lib/bootstrap/css/bootstrap.css lib/patternfly/css/patternfly.css css/login.css
+    
+    # Enhanced security headers for V26
+    contentSecurityPolicy=frame-ancestors 'self'; object-src 'none';
+  
+  theme-config.json: |
+    {
+      "displayName": "Custom Enterprise Theme",
+      "displayNameHtml": "<strong>Enterprise</strong> Theme",
+      "version": "26.0",
+      "features": ["recovery-codes", "admin-fine-grained-authz"],
+      "internationalizationEnabled": true,
+      "supportedLocales": ["en", "de", "es", "fr", "ja", "pt-BR", "ru", "zh-CN"]
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-v26-providers
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+data:
+  # V26 Provider configurations
+  providers.properties: |
+    # Custom providers configuration for Keycloak v26
+    # Enhanced SPI implementations
+    
+    # Event listener SPI for audit logging
+    org.keycloak.events.EventListenerSPI=custom-audit-listener
+    
+    # Custom authenticator for enhanced MFA
+    org.keycloak.authentication.AuthenticatorSPI=enhanced-mfa-authenticator
+    
+    # V26 specific protocol mappers
+    org.keycloak.protocol.ProtocolMapperSPI=custom-token-mapper
+  
+  custom-realm-config.json: |
+    {
+      "realm": "migration-template",
+      "enabled": true,
+      "sslRequired": "external",
+      "bruteForceProtected": true,
+      "permanentLockout": false,
+      "maxFailureWaitSeconds": 900,
+      "minimumQuickLoginWaitSeconds": 60,
+      "waitIncrementSeconds": 60,
+      "quickLoginCheckMilliSeconds": 1000,
+      "maxDeltaTimeSeconds": 43200,
+      "failureFactor": 30,
+      "accessTokenLifespan": 300,
+      "accessTokenLifespanForImplicitFlow": 900,
+      "ssoSessionIdleTimeout": 1800,
+      "ssoSessionMaxLifespan": 36000,
+      "offlineSessionIdleTimeout": 2592000,
+      "offlineSessionMaxLifespanEnabled": false,
+      "clientSessionIdleTimeout": 0,
+      "clientSessionMaxLifespan": 0,
+      "accessCodeLifespan": 60,
+      "accessCodeLifespanUserAction": 300,
+      "accessCodeLifespanLogin": 1800,
+      "actionTokenGeneratedByAdminLifespan": 43200,
+      "actionTokenGeneratedByUserLifespan": 300,
+      "oauth2DeviceCodeLifespan": 600,
+      "oauth2DevicePollingInterval": 5,
+      "attributes": {
+        "frontendUrl": "https://REPLACE_WITH_YOUR_DOMAIN",
+        "userInfoEndpoint": "https://REPLACE_WITH_YOUR_DOMAIN/realms/migration-template/protocol/openid-connect/userinfo"
+      }
+    }

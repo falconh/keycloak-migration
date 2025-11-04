@@ -1,0 +1,375 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak-alb-ingress
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+    app.kubernetes.io/component: identity-provider
+  annotations:
+    # AWS Load Balancer Controller annotations for Keycloak v26
+    kubernetes.io/ingress.class: "alb"
+    alb.ingress.kubernetes.io/scheme: "internet-facing"
+    alb.ingress.kubernetes.io/target-type: "ip"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: "REPLACE_WITH_ACM_CERTIFICATE_ARN"
+    alb.ingress.kubernetes.io/ssl-policy: "ELBSecurityPolicy-TLS13-1-2-2021-06"
+    
+    # Enhanced health check configuration for v26
+    alb.ingress.kubernetes.io/healthcheck-path: "/health/ready"
+    alb.ingress.kubernetes.io/healthcheck-port: "8080"
+    alb.ingress.kubernetes.io/healthcheck-protocol: "HTTP"
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "15"
+    alb.ingress.kubernetes.io/healthcheck-timeout-seconds: "5"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
+    alb.ingress.kubernetes.io/unhealthy-threshold-count: "3"
+    alb.ingress.kubernetes.io/healthcheck-grace-period-seconds: "60"
+    
+    # Advanced ALB settings for Keycloak v26 performance
+    alb.ingress.kubernetes.io/load-balancer-attributes: |
+      idle_timeout.timeout_seconds=300,
+      routing.http2.enabled=true,
+      access_logs.s3.enabled=true,
+      access_logs.s3.bucket=REPLACE_WITH_S3_BUCKET_NAME,
+      access_logs.s3.prefix=keycloak-alb-v26,
+      deletion_protection.enabled=true,
+      load_balancing.cross_zone.enabled=true
+    
+    # Security headers optimized for Keycloak v26
+    alb.ingress.kubernetes.io/actions.response-headers: |
+      {
+        "type": "fixed-response",
+        "fixedResponseConfig": {
+          "statusCode": "200",
+          "contentType": "text/plain",
+          "messageBody": "OK"
+        },
+        "responseHeaders": {
+          "X-Frame-Options": "DENY",
+          "X-Content-Type-Options": "nosniff",
+          "X-XSS-Protection": "1; mode=block",
+          "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
+          "Referrer-Policy": "strict-origin-when-cross-origin",
+          "Content-Security-Policy": "frame-ancestors 'self'; object-src 'none';",
+          "X-Keycloak-Version": "26.0"
+        }
+      }
+    
+    # Sticky sessions for Keycloak clustering
+    alb.ingress.kubernetes.io/target-group-attributes: |
+      stickiness.enabled=true,
+      stickiness.lb_cookie.duration_seconds=86400,
+      stickiness.type=lb_cookie,
+      load_balancing.algorithm.type=least_outstanding_requests
+    
+    # Rate limiting and WAF (if configured)
+    alb.ingress.kubernetes.io/wafv2-acl-arn: "REPLACE_WITH_WAF_ARN"
+    
+    # Tags for the ALB
+    alb.ingress.kubernetes.io/tags: |
+      Environment=production,
+      Project=keycloak-migration,
+      Version=26.0,
+      ManagedBy=kubernetes,
+      CostCenter=infrastructure
+spec:
+  rules:
+  - host: "REPLACE_WITH_YOUR_DOMAIN"  # e.g., keycloak.yourdomain.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      # Admin console specific path
+      - path: /admin
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      # Realms path for OIDC endpoints
+      - path: /realms
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      # Health and metrics endpoints
+      - path: /health
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      - path: /metrics
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak-metrics
+            port:
+              number: 8080
+  tls:
+  - hosts:
+    - "REPLACE_WITH_YOUR_DOMAIN"
+    secretName: keycloak-tls-alb
+---
+# Enhanced NGINX Ingress for advanced features
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak-nginx-ingress
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+    app.kubernetes.io/component: identity-provider
+  annotations:
+    # NGINX Ingress Controller annotations for Keycloak v26
+    kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    
+    # Enhanced proxy configuration for Keycloak v26
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "256k"
+    nginx.ingress.kubernetes.io/proxy-buffering: "on"
+    nginx.ingress.kubernetes.io/proxy-buffers-number: "8"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "75"
+    nginx.ingress.kubernetes.io/proxy-next-upstream: "error timeout invalid_header http_500 http_502 http_503"
+    
+    # Session affinity optimized for Keycloak v26 clustering
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/affinity-mode: "persistent"
+    nginx.ingress.kubernetes.io/session-cookie-name: "keycloak-v26-server"
+    nginx.ingress.kubernetes.io/session-cookie-expires: "86400"
+    nginx.ingress.kubernetes.io/session-cookie-max-age: "86400"
+    nginx.ingress.kubernetes.io/session-cookie-path: "/"
+    nginx.ingress.kubernetes.io/session-cookie-change-on-failure: "true"
+    
+    # Rate limiting for security
+    nginx.ingress.kubernetes.io/rate-limit: "200"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+    nginx.ingress.kubernetes.io/rate-limit-connections: "20"
+    nginx.ingress.kubernetes.io/rate-limit-rps: "10"
+    
+    # Enhanced security headers for Keycloak v26
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      more_set_headers "X-Frame-Options: DENY";
+      more_set_headers "X-Content-Type-Options: nosniff";
+      more_set_headers "X-XSS-Protection: 1; mode=block";
+      more_set_headers "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload";
+      more_set_headers "Referrer-Policy: strict-origin-when-cross-origin";
+      more_set_headers "Content-Security-Policy: frame-ancestors 'self'; object-src 'none';";
+      more_set_headers "X-Keycloak-Version: 26.0";
+      more_set_headers "Cache-Control: no-store" always;
+    
+    # Custom error pages
+    nginx.ingress.kubernetes.io/custom-http-errors: "404,503"
+    nginx.ingress.kubernetes.io/default-backend: "keycloak-error-pages"
+    
+    # CORS configuration for Keycloak v26
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "https://REPLACE_WITH_YOUR_DOMAIN"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, PUT, POST, DELETE, PATCH, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,X-CustomHeader,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Authorization"
+    nginx.ingress.kubernetes.io/cors-expose-headers: "Content-Length,Content-Range"
+    nginx.ingress.kubernetes.io/cors-max-age: "1728000"
+    
+    # Certificate management with cert-manager
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    cert-manager.io/acme-challenge-type: "http01"
+    
+    # Monitoring annotations
+    nginx.ingress.kubernetes.io/enable-influxdb: "true"
+    nginx.ingress.kubernetes.io/influxdb-measurement: "keycloak-v26"
+spec:
+  tls:
+  - hosts:
+    - "REPLACE_WITH_YOUR_DOMAIN"
+    secretName: keycloak-tls-nginx
+  rules:
+  - host: "REPLACE_WITH_YOUR_DOMAIN"
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      # Dedicated paths for better routing
+      - path: /admin
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      - path: /realms
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+      - path: /resources
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+---
+# Network Policy for enhanced security in Keycloak v26
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-v26-network-policy
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: keycloak
+      app.kubernetes.io/instance: keycloak-migration
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow ingress from ingress controllers
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    - namespaceSelector:
+        matchLabels:
+          name: aws-load-balancer-controller
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8443
+  # Allow ingress from pods in the same namespace for clustering
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: keycloak
+    ports:
+    - protocol: TCP
+      port: 7600  # JGroups TCP
+    - protocol: TCP
+      port: 57600 # JGroups TCP FD
+    - protocol: UDP
+      port: 55200 # JGroups UDP
+    - protocol: UDP
+      port: 45688 # JGroups UDP MC
+    - protocol: UDP
+      port: 54200 # JGroups UDP FD
+  # Allow ingress from monitoring namespace
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    - namespaceSelector:
+        matchLabels:
+          name: prometheus
+    ports:
+    - protocol: TCP
+      port: 8080  # Metrics endpoint
+  egress:
+  # Allow egress to database (RDS)
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 5432
+  # Allow egress to DNS
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Allow egress to HTTPS for external integrations
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443
+  # Allow egress to HTTP for health checks and external services
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 80
+  # Allow egress to LDAP/AD servers (if needed)
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 389
+    - protocol: TCP
+      port: 636
+  # Allow egress for SMTP (if email is configured)
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 587
+    - protocol: TCP
+      port: 25
+---
+# Ingress for admin interface with additional security
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak-admin-ingress
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/instance: keycloak-migration
+    app.kubernetes.io/version: "26.0"
+    app.kubernetes.io/component: admin-interface
+  annotations:
+    kubernetes.io/ingress.class: "alb"
+    alb.ingress.kubernetes.io/scheme: "internal"  # Internal ALB for admin access
+    alb.ingress.kubernetes.io/target-type: "ip"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: "REPLACE_WITH_ADMIN_ACM_CERTIFICATE_ARN"
+    
+    # IP whitelist for admin access
+    alb.ingress.kubernetes.io/inbound-cidrs: "10.0.0.0/8,192.168.0.0/16,172.16.0.0/12"
+    
+    # Enhanced security for admin interface
+    alb.ingress.kubernetes.io/target-group-attributes: |
+      stickiness.enabled=true,
+      stickiness.lb_cookie.duration_seconds=3600,
+      stickiness.type=lb_cookie
+spec:
+  rules:
+  - host: "admin-keycloak.internal.yourdomain.com"
+    http:
+      paths:
+      - path: /admin
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+  tls:
+  - hosts:
+    - "admin-keycloak.internal.yourdomain.com"
+    secretName: keycloak-admin-tls

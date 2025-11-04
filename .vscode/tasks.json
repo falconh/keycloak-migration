@@ -1,0 +1,26 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Deploy Keycloak Migration Infrastructure",
+			"type": "shell",
+			"command": "terraform",
+			"args": [
+				"apply",
+				"-auto-approve"
+			],
+			"options": {
+				"cwd": "${workspaceFolder}/terraform"
+			},
+			"group": "build",
+			"isBackground": false,
+			"problemMatcher": [],
+			"presentation": {
+				"echo": true,
+				"reveal": "always",
+				"focus": false,
+				"panel": "shared"
+			}
+		}
+	]
+}
